@@ -78,6 +78,11 @@ export function TransactionStatusSync({ hasSubmittedPayments = false, ownerId })
           { event: '*', schema: 'public', table: 'quid_payments', filter: `owner_id=eq.${ownerId}` },
           scheduleRefresh
         )
+        .on(
+          'postgres_changes',
+          { event: 'INSERT', schema: 'public', table: 'quid_wallet_activity', filter: `owner_id=eq.${ownerId}` },
+          scheduleRefresh
+        )
         .subscribe((status) => {
           realtimeConnected = status === 'SUBSCRIBED'
         })
