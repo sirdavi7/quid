@@ -1,12 +1,12 @@
 import { NextResponse } from 'next/server'
 import { createPublicClient, formatUnits, http, parseAbiItem } from 'viem'
 import { arcTestnet, ARC_EXPLORER_URL, ARC_TESTNET_ID } from '@/lib/arc'
-import { fetchIncomingUsdcTransfers } from '@/lib/arcscan'
+import { fetchIncomingUsdcTransfers, fetchTransactionBlockNumber } from '@/lib/arcscan'
 import { chains, chainOptions } from '@/lib/chains'
 import { getServerRpcUrl } from '@/lib/server-rpc'
 import { createSupabaseServerClient } from '@/lib/supabase/server'
 import { getSafeApiError, logServerError } from '@/lib/user-errors'
-import { getQuidPageAliasesForAddresses, listPagesForOwner, listPaymentsForOwner, listWalletActivityForOwner, listWalletsForPage, upsertWalletActivityRecords } from '@/lib/store'
+import { getQuidPageAliasesForAddresses, listPagesForOwner, listPaymentsForOwner, listWalletActivityForOwner, listWalletsForPage, setWalletActivityBlockNumber, upsertWalletActivityRecords } from '@/lib/store'
 
 const transferEvent = parseAbiItem('event Transfer(address indexed from, address indexed to, uint256 value)')
 const zeroAddress = '0x0000000000000000000000000000000000000000'
@@ -266,6 +266,25 @@ export async function POST(request) {
     }
 
     await upsertWalletActivityRecords(records)
+
+    // Transfers saved by the webhook can lack a block number. Fill in a few per sync.
+    const missingBlock = storedActivity
+      .filter((activity) => (
+        activity.blockNumber === null || activity.blockNumber === undefined
+      ) && String(activity.chain ?? '').toLowerCase() === 'arc testnet' && /^0x[0-9a-f]{64}$/i.test(activity.txHash ?? ''))
+      .slice(0, 5)
+
+    await Promise.all(missingBlock.map(async (activity) => {
+      try {
+        const blockNumber = await fetchTransactionBlockNumber(activity.txHash)
+
+        if (blockNumber) {
+          await setWalletActivityBlockNumber(user.id, activity.txHash, blockNumber)
+        }
+      } catch (error) {
+        logServerError('Wallet activity block number', error)
+      }
+    }))
 
     // A wallet balance delta is not proof of a transaction's sender or route.
     // Show only indexed transfers and Quid-recorded operations in activity.
