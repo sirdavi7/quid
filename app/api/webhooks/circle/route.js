@@ -6,6 +6,20 @@ import { logServerError } from '@/lib/user-errors'
 export const runtime = 'nodejs'
 export const dynamic = 'force-dynamic'
 
+// One line per notification so a missing transfer can be traced in the hosting logs.
+// It records only public facts: type, chain, state, transaction hash and what Quid did.
+function logWebhookOutcome(body, outcome) {
+  const transaction = body?.notification?.transaction ?? body?.notification ?? {}
+
+  console.log('[Quid] Circle webhook', JSON.stringify({
+    type: body?.notificationType ?? null,
+    chain: transaction.blockchain ?? null,
+    state: transaction.state ?? null,
+    txHash: transaction.txHash ?? null,
+    outcome
+  }))
+}
+
 // Circle sends a HEAD request to validate the endpoint when the webhook is created.
 export async function HEAD() {
   return new Response(null, { status: 200 })
@@ -31,6 +45,7 @@ export async function POST(request) {
   }
 
   if (!verified) {
+    console.log('[Quid] Circle webhook rejected: invalid or missing signature')
     return NextResponse.json({ error: 'Invalid signature.' }, { status: 401 })
   }
 
@@ -45,11 +60,14 @@ export async function POST(request) {
   const inbound = readInboundTransferNotification(body)
 
   if (inbound.skip) {
+    logWebhookOutcome(body, inbound.skip)
     return NextResponse.json({ ok: true, ignored: inbound.skip })
   }
 
   try {
     const result = await recordInboundTransfer(inbound)
+
+    logWebhookOutcome(body, result.skipped ?? (result.recorded ? 'recorded' : 'not-recorded'))
 
     return NextResponse.json({ ok: true, ...result })
   } catch (error) {

@@ -1,7 +1,8 @@
 import { NextResponse } from 'next/server'
 import { createPublicClient, formatUnits, http, parseAbiItem } from 'viem'
 import { arcTestnet, ARC_EXPLORER_URL, ARC_TESTNET_ID } from '@/lib/arc'
-import { fetchIncomingUsdcTransfers, fetchTransactionBlockNumber } from '@/lib/arcscan'
+import { fetchIncomingUsdcTransfers } from '@/lib/arcscan'
+import { lookupBlockNumber } from '@/lib/tx-block'
 import { chains, chainOptions } from '@/lib/chains'
 import { getServerRpcUrl } from '@/lib/server-rpc'
 import { createSupabaseServerClient } from '@/lib/supabase/server'
@@ -268,15 +269,23 @@ export async function POST(request) {
     await upsertWalletActivityRecords(records)
 
     // Transfers saved by the webhook can lack a block number. Fill in a few per sync.
+    // The quick background check stays on Arc so other chains' RPCs are not hit every minute.
     const missingBlock = storedActivity
-      .filter((activity) => (
-        activity.blockNumber === null || activity.blockNumber === undefined
-      ) && String(activity.chain ?? '').toLowerCase() === 'arc testnet' && /^0x[0-9a-f]{64}$/i.test(activity.txHash ?? ''))
+      .map((activity) => ({
+        activity,
+        option: chainOptions.find((item) => item.label.toLowerCase() === String(activity.chain ?? '').toLowerCase())
+      }))
+      .filter(({ activity, option }) => (
+        option &&
+        (!quick || option.id === ARC_TESTNET_ID) &&
+        (activity.blockNumber === null || activity.blockNumber === undefined) &&
+        /^0x[0-9a-f]{64}$/i.test(activity.txHash ?? '')
+      ))
       .slice(0, 5)
 
-    await Promise.all(missingBlock.map(async (activity) => {
+    await Promise.all(missingBlock.map(async ({ activity, option }) => {
       try {
-        const blockNumber = await fetchTransactionBlockNumber(activity.txHash)
+        const blockNumber = await lookupBlockNumber(activity.txHash, option)
 
         if (blockNumber) {
           await setWalletActivityBlockNumber(user.id, activity.txHash, blockNumber)
